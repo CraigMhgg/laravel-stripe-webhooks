@@ -2,7 +2,7 @@
 
 A small Laravel 13 app that keeps local subscription state in sync with Stripe, and stays correct when webhooks arrive **twice, late, out of order, or before the user is linked**. These are the cases that break most "it mostly works" Stripe integrations.
 
-**18 feature tests, 46 assertions, no Stripe account needed.** The tests sign payloads exactly as Stripe does, so signature verification is exercised for real.
+**16 feature tests, 44 assertions, no Stripe account needed.** The tests sign payloads exactly as Stripe does, so signature verification is exercised for real.
 
 ## The problem
 
@@ -19,26 +19,26 @@ A typical integration handles `checkout.session.completed`, looks up the user an
 ## The approach
 
 ```
-Stripe ──POST──▶ /stripe/webhook
+Stripe â”€â”€POSTâ”€â”€â–¶ /stripe/webhook
                    1. verify signature + timestamp (stripe-php)
-                   2. INSERT event, unique on stripe_event_id  ◀── duplicates stop here
+                   2. INSERT event, unique on stripe_event_id  â—€â”€â”€ duplicates stop here
                    3. queue ProcessStripeWebhook, return 200 immediately
-                              │
-                              ▼
+                              â”‚
+                              â–¼
                  ProcessStripeWebhook (queued, 6 tries with backoff)
-                   • skip if this event already finished
-                   • StripeEventHandler applies it:
+                   â€¢ skip if this event already finished
+                   â€¢ StripeEventHandler applies it:
                        - match user via subscription metadata, then customer id
                        - not matchable yet? fail, and the queue retries later
                        - row lock + compare event time: older events can't win
-                   • record outcome: processed / ignored / stale / failed
+                   â€¢ record outcome: processed / ignored / stale / failed
 ```
 
 Key decisions:
 
 - **Idempotency at two levels.** There's a unique index on the Stripe event id, so a duplicate delivery is acknowledged but not re-queued. The handler itself also only ever upserts, so even a forced re-run is harmless.
 - **Order independence.** Checkout copies `user_id` into `subscription_data.metadata` (see `CheckoutSessionParams`). Every subscription event therefore identifies its user from the first delivery, without waiting for the checkout event.
-- **Self-healing retries.** If an event genuinely can't be matched yet, it throws `UnresolvableStripeCustomer`. It's stored as `failed` with the reason, and the queue retries with backoff (10s → 15m) until the linking event has landed.
+- **Self-healing retries.** If an event genuinely can't be matched yet, it throws `UnresolvableStripeCustomer`. It's stored as `failed` with the reason, and the queue retries with backoff (10s â†’ 15m) until the linking event has landed.
 - **No stale overwrites.** Each subscription row stores the Stripe `created` time of the last event applied. Under a row lock, anything older is recorded as `stale` and dropped.
 - **Fast acknowledgement.** The request only verifies, stores and queues, so Stripe never times out.
 - **Observability.** Every event is stored with its status, attempt count and last error. `php artisan stripe:retry-failed` re-queues failures after a fix, and a manual resend from the Stripe dashboard re-queues a failed event automatically.
